@@ -5,33 +5,41 @@ public class Player : MonoBehaviour
 {
     [Header("Движение")]
     public float moveSpeed = 8f;
+    public float movementAcceleration = 35f;
 
     [Header("Прыжок")]
-    public float jumpForce = 14f;
-    public float fallMultiplier = 2.5f; // Ускорение падения для "тяжести" персонажа
+    public float jumpForce = 15f; 
+    public float fallMultiplier = 2.5f; // Насколько сильно тянет вниз при падении
     
-    [Header("Тайминги (Секреты управления)")]
-    public float coyoteTime = 0.15f; // Сколько секунд можно прыгать после срыва с платформы
+    [Tooltip("Насколько сильно режется скорость, если отпустить Пробел. 0 - падает камнем, 1 - летит до конца")]
+    public float jumpCutMultiplier = 0.1f; 
+
+    [Header("Тайминги")]
+    public float coyoteTime = 0.1f;
     private float coyoteTimeCounter;
 
-    public float jumpBufferTime = 0.15f; // За сколько секунд до приземления засчитывать нажатие
+    public float jumpBufferTime = 0.15f;
     private float jumpBufferCounter;
 
     [Header("Проверка земли")]
-    public LayerMask groundLayer; // Слой, который считается землей
+    public LayerMask groundLayer;
     
     private BoxCollider2D col;
     private Rigidbody2D rb;
 
     void Start()
     {
+        // Лок FPS на 60 кадрах, чтобы не было лагов и фризов
+        QualitySettings.vSyncCount = 0;
+        Application.targetFrameRate = 60;
+
         rb = GetComponent<Rigidbody2D>();
-        col = GetComponent<BoxCollider2D>(); // Теперь нам нужен доступ к коллайдеру
+        col = GetComponent<BoxCollider2D>();
     }
 
     void Update()
     {
-        // 1. СЧИТЫВАНИЕ ВВОДА
+        // 1. СЧИТЫВАНИЕ ВВОДА (Новая система ввода)
         float moveInput = 0f;
         bool jumpPressedThisFrame = false;
         bool jumpReleasedThisFrame = false;
@@ -45,57 +53,59 @@ public class Player : MonoBehaviour
             jumpReleasedThisFrame = Keyboard.current.spaceKey.wasReleasedThisFrame;
         }
 
-        // 2. ПРОВЕРКА ЗЕМЛИ (пускаем невидимый прямоугольник под ноги)
-        // Он чуть-чуть шире и ниже центра персонажа
+        // 2. ПРОВЕРКА ЗЕМЛИ (Пускаем невидимый луч под ноги)
         bool isGrounded = Physics2D.BoxCast(col.bounds.center, col.bounds.size, 0f, Vector2.down, 0.1f, groundLayer);
 
-        // 3. ВРЕМЯ КОЙОТА
-        if (isGrounded)
-        {
-            coyoteTimeCounter = coyoteTime; // Пока на земле, таймер полон
-        }
-        else
-        {
-            coyoteTimeCounter -= Time.deltaTime; // В воздухе таймер убывает
-        }
+        // 3. ТАЙМЕРЫ: ВРЕМЯ КОЙОТА И БУФЕР ПРЫЖКА
+        if (isGrounded) coyoteTimeCounter = coyoteTime;
+        else coyoteTimeCounter -= Time.deltaTime;
 
-        // 4. БУФЕР ПРЫЖКА
-        if (jumpPressedThisFrame)
-        {
-            jumpBufferCounter = jumpBufferTime; // Нажали пробел - завели таймер буфера
-        }
-        else
-        {
-            jumpBufferCounter -= Time.deltaTime; // Со временем буфер "сгорает"
-        }
+        if (jumpPressedThisFrame) jumpBufferCounter = jumpBufferTime;
+        else jumpBufferCounter -= Time.deltaTime;
 
-        // 5. САМ ПРЫЖОК
+        // 4. НАЧАЛО ПРЫЖКА
         if (coyoteTimeCounter > 0f && jumpBufferCounter > 0f)
         {
-            // Обнуляем скорость по Y перед прыжком, чтобы прыжок всегда был одинаковым
             rb.linearVelocity = new Vector2(rb.linearVelocity.x, jumpForce);
-            
-            // Сбрасываем таймеры, чтобы не прыгнуть дважды
             jumpBufferCounter = 0f;
             coyoteTimeCounter = 0f;
         }
 
-        // 6. КОРОТКИЙ ПРЫЖОК (Если отпустили кнопку раньше времени)
+        // 5. МИКРО-ПРЫЖОК (Если легонько нажали и сразу отпустили пробел)
         if (jumpReleasedThisFrame && rb.linearVelocity.y > 0f)
         {
-            // Срезаем вертикальную скорость наполовину
-            rb.linearVelocity = new Vector2(rb.linearVelocity.x, rb.linearVelocity.y * 0.5f);
+            // Резко гасим скорость полета вверх
+            rb.linearVelocity = new Vector2(rb.linearVelocity.x, rb.linearVelocity.y * jumpCutMultiplier);
             coyoteTimeCounter = 0f;
         }
 
-        // 7. УСКОРЕНИЕ ПАДЕНИЯ
+        // 6. УСКОРЕННОЕ ПАДЕНИЕ (Для ощущения тяжести)
         if (rb.linearVelocity.y < 0f)
         {
-            // Когда летим вниз, добавляем дополнительную гравитацию
             rb.linearVelocity += Vector2.up * Physics2D.gravity.y * (fallMultiplier - 1) * Time.deltaTime;
         }
 
-        // 8. ДВИЖЕНИЕ ПО ОСИ X
-        rb.linearVelocity = new Vector2(moveInput * moveSpeed, rb.linearVelocity.y);
+        // 7. ПЛАВНОЕ ДВИЖЕНИЕ С ИНЕРЦИЕЙ (РАЗГОН И ТОРМОЖЕНИЕ)
+        // Вычисляем скорость, к которой персонаж должен стремиться
+        float targetSpeed = moveInput * moveSpeed;
+        
+        // Плавно приближаем текущую скорость к целевой
+        float newXVelocity = Mathf.MoveTowards(rb.linearVelocity.x, targetSpeed, movementAcceleration * Time.deltaTime);
+        
+        // Применяем высчитанную скорость
+        rb.linearVelocity = new Vector2(newXVelocity, rb.linearVelocity.y);
+        
+        // 8. ПОВОРОТ ЧЕРЕЗ FLIPX
+        SpriteRenderer sr = GetComponent<SpriteRenderer>();
+        if (moveInput > 0f)
+        {
+            sr.flipX = false; // Смотрит вправо
+        }
+        else if (moveInput < 0f)
+        {
+            sr.flipX = true;  // Смотрит влево
+        }
+        
+        
     }
 }
